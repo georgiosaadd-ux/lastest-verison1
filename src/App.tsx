@@ -1,9 +1,9 @@
+// Your App.tsx should have these imports:
 import React, { useState, useRef, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Link } from 'react-router-dom';
-import { CheckoutForm } from './types';
 import { ebooks, bundles } from './data/products';
 import { useCart } from './hooks/useCart';
-import { trackPurchase, trackBeginCheckout } from './utils/analytics';
+import { trackBeginCheckout } from './utils/analytics'; // If you use it in handleCheckout
 import { createCheckoutSession } from './utils/stripe';
 import { supabase } from './utils/supabase';
 import { LogIn, BookOpen } from 'lucide-react';

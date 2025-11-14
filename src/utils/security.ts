@@ -1,165 +1,86 @@
-// Security utilities and validation functions
-export class SecurityValidator {
-  // Input sanitization
-  static sanitizeString(input: string, maxLength: number = 255): string {
-    if (typeof input !== 'string') return '';
-    return input
-      .trim()
-      .slice(0, maxLength)
-      .replace(/[<>\"'&]/g, (char) => {
-        const entities: Record<string, string> = {
-          '<': '&lt;',
-          '>': '&gt;',
-          '"': '&quot;',
-          "'": '&#x27;',
-          '&': '&amp;'
-        };
-        return entities[char] || char;
-      });
-  }
+import DOMPurify from 'dompurify';
 
-  // Email validation with additional security checks
-  static validateEmail(email: string): { isValid: boolean; error?: string } {
-    if (!email || typeof email !== 'string') {
-      return { isValid: false, error: 'Email is required' };
-    }
+// CSRF Protection
+export const generateCSRFToken = (): string => {
+  const token = crypto.randomUUID();
+  sessionStorage.setItem('csrf_token', token);
+  return token;
+};
 
-    const sanitized = this.sanitizeString(email, 255);
-    
-    // Basic format validation
-    const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-    if (!emailRegex.test(sanitized)) {
-      return { isValid: false, error: 'Invalid email format' };
-    }
+export const validateCSRFToken = (token: string): boolean => {
+  const storedToken = sessionStorage.getItem('csrf_token');
+  return token === storedToken;
+};
 
-    // Additional security checks
-    if (sanitized.includes('..') || sanitized.startsWith('.') || sanitized.endsWith('.')) {
-      return { isValid: false, error: 'Invalid email format' };
-    }
+// Input Sanitization
+export const sanitizeHTML = (dirty: string): string => {
+  return DOMPurify.sanitize(dirty, { ALLOWED_TAGS: [] });
+};
 
-    return { isValid: true };
-  }
+export const sanitizeHTMLWithBasicFormatting = (dirty: string): string => {
+  return DOMPurify.sanitize(dirty, {
+    ALLOWED_TAGS: ['b', 'i', 'em', 'strong', 'p', 'br'],
+    ALLOWED_ATTR: []
+  });
+};
 
-  // Name validation
-  static validateName(name: string, fieldName: string): { isValid: boolean; error?: string } {
-    if (!name || typeof name !== 'string') {
-      return { isValid: false, error: `${fieldName} is required` };
-    }
+// Email Validation
+export const isValidEmail = (email: string): boolean => {
+  const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+  return emailRegex.test(email) && email.length <= 254;
+};
 
-    const sanitized = this.sanitizeString(name, 100);
-    
-    if (sanitized.length < 1) {
-      return { isValid: false, error: `${fieldName} is required` };
-    }
+// Name Validation
+export const isValidName = (name: string): boolean => {
+  const nameRegex = /^[a-zA-Z\s'-]{2,50}$/;
+  return nameRegex.test(name.trim());
+};
 
-    if (sanitized.length > 100) {
-      return { isValid: false, error: `${fieldName} must be less than 100 characters` };
-    }
-
-    // Only allow letters, spaces, hyphens, and apostrophes
-    const nameRegex = /^[a-zA-Z\s\-']+$/;
-    if (!nameRegex.test(sanitized)) {
-      return { isValid: false, error: `${fieldName} contains invalid characters` };
-    }
-
-    return { isValid: true };
-  }
-
-  // Cart validation
-  static validateCartItem(item: any): { isValid: boolean; error?: string } {
-    if (!item || typeof item !== 'object') {
-      return { isValid: false, error: 'Invalid cart item' };
-    }
-
-    if (!item.item || !item.item.id || !item.item.title || !item.item.price) {
-      return { isValid: false, error: 'Missing required item data' };
-    }
-
-    if (typeof item.item.price !== 'number' || item.item.price <= 0 || item.item.price > 10000) {
-      return { isValid: false, error: 'Invalid item price' };
-    }
-
-    if (!Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 10) {
-      return { isValid: false, error: 'Invalid quantity' };
-    }
-
-    return { isValid: true };
-  }
+// Rate Limiting
+interface RateLimitEntry {
+  count: number;
+  firstAttempt: number;
 }
 
-// Rate limiting utility
-export class RateLimiter {
-  private static requests = new Map<string, { count: number; resetTime: number }>();
+const rateLimitStore = new Map<string, RateLimitEntry>();
 
-  static checkLimit(
-    identifier: string, 
-    maxRequests: number = 10, 
-    windowMs: number = 60000
-  ): { allowed: boolean; resetTime?: number } {
-    const now = Date.now();
-    const key = identifier;
-    const current = this.requests.get(key);
+export const checkRateLimit = (
+  identifier: string,
+  maxAttempts: number = 5,
+  windowMs: number = 15 * 60 * 1000 // 15 minutes
+): { allowed: boolean; retryAfter?: number } => {
+  const now = Date.now();
+  const entry = rateLimitStore.get(identifier);
 
-    if (!current || now > current.resetTime) {
-      this.requests.set(key, { count: 1, resetTime: now + windowMs });
-      return { allowed: true };
-    }
-
-    if (current.count >= maxRequests) {
-      return { allowed: false, resetTime: current.resetTime };
-    }
-
-    current.count++;
+  if (!entry) {
+    rateLimitStore.set(identifier, { count: 1, firstAttempt: now });
     return { allowed: true };
   }
 
-  static cleanup(): void {
-    const now = Date.now();
-    for (const [key, value] of this.requests.entries()) {
-      if (now > value.resetTime) {
-        this.requests.delete(key);
-      }
+  const timeElapsed = now - entry.firstAttempt;
+
+  if (timeElapsed > windowMs) {
+    rateLimitStore.set(identifier, { count: 1, firstAttempt: now });
+    return { allowed: true };
+  }
+
+  if (entry.count >= maxAttempts) {
+    const retryAfter = Math.ceil((windowMs - timeElapsed) / 1000);
+    return { allowed: false, retryAfter };
+  }
+
+  entry.count++;
+  return { allowed: true };
+};
+
+// Clean up old rate limit entries periodically
+setInterval(() => {
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  
+  for (const [key, entry] of rateLimitStore.entries()) {
+    if (now - entry.firstAttempt > windowMs) {
+      rateLimitStore.delete(key);
     }
   }
-}
-
-// Security headers utility
-export const getSecurityHeaders = () => ({
-  'X-Content-Type-Options': 'nosniff',
-  'X-Frame-Options': 'DENY',
-  'X-XSS-Protection': '1; mode=block',
-  'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
-});
-
-// CSRF token generation and validation
-export class CSRFProtection {
-  private static tokens = new Map<string, { token: string; expires: number }>();
-
-  static generateToken(sessionId: string): string {
-    const token = crypto.randomUUID();
-    const expires = Date.now() + (30 * 60 * 1000); // 30 minutes
-    
-    this.tokens.set(sessionId, { token, expires });
-    return token;
-  }
-
-  static validateToken(sessionId: string, token: string): boolean {
-    const stored = this.tokens.get(sessionId);
-    if (!stored || Date.now() > stored.expires) {
-      this.tokens.delete(sessionId);
-      return false;
-    }
-
-    return stored.token === token;
-  }
-
-  static cleanup(): void {
-    const now = Date.now();
-    for (const [key, value] of this.tokens.entries()) {
-      if (now > value.expires) {
-        this.tokens.delete(key);
-      }
-    }
-  }
-}
+}, 60 * 1000); // Run every minute
